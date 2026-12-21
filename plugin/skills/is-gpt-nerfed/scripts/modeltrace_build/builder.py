@@ -22,9 +22,14 @@ def _mean_rows(rows: list[list[float]]) -> list[float]:
     return [sum(col) / n for col in zip(*rows)]
 
 
-def _std_rows(rows: list[list[float]], mean: list[float]) -> list[float]:
-    n = len(rows)
-    return [math.sqrt(sum((v - m) ** 2 for v in col) / n) for col, m in zip(zip(*rows), mean)]
+def _weighted_mean_rows(rows: list[list[float]], weights: list[float]) -> list[float]:
+    total = sum(weights)
+    return [sum(v * w for v, w in zip(col, weights)) / total for col in zip(*rows)]
+
+
+def _weighted_std_rows(rows: list[list[float]], weights: list[float], mean: list[float]) -> list[float]:
+    total = sum(weights)
+    return [math.sqrt(sum(((v - m) ** 2) * w for v, w in zip(col, weights)) / total) for col, m in zip(zip(*rows), mean)]
 
 
 def _norm(v: list[float]) -> float:
@@ -94,16 +99,26 @@ def _project_out(rows: list[list[float]], basis: list[list[float]]) -> list[list
     return out
 
 
-def _standardized(features: list[list[float]]) -> tuple[list[list[float]], list[float], list[float]]:
-    mean = _mean_rows(features)
-    scale = [s if s >= 1e-12 else 1.0 for s in _std_rows(features, mean)]
+def _standardized(features: list[list[float]], weights: list[float]) -> tuple[list[list[float]], list[float], list[float]]:
+    mean = _weighted_mean_rows(features, weights)
+    scale = [s if s >= 1e-12 else 1.0 for s in _weighted_std_rows(features, weights, mean)]
     return [[(x - m) / s for x, m, s in zip(f, mean, scale)] for f in features], mean, scale
 
 
-def _offsets(standardized: list[list[float]], envs: list[str], nuisance_environments: list[str]) -> list[list[float]]:
-    means = [_mean_rows([r for r, e in zip(standardized, envs) if e == env]) for env in nuisance_environments]
+def _offsets(standardized: list[list[float]], envs: list[str], nuisance_environments: list[str],
+             weights: list[float]) -> list[list[float]]:
+    means = []
+    for env in nuisance_environments:
+        env_rows = [r for r, e in zip(standardized, envs) if e == env]
+        env_weights = [w for w, e in zip(weights, envs) if e == env]
+        means.append(_weighted_mean_rows(env_rows, env_weights))
     center = _mean_rows(means)
     return [[x - c for x, c in zip(m, center)] for m in means]
+
+
+def _row_batch_key(row: dict) -> str:
+    """区分同一模型的多档参考批次（如不同 reasoning_effort），确保分组交叉验证逐批评估。"""
+    return str(row.get("batch_id") or row.get("reasoning_effort") or "")
 
 
 def fit_robust_artifacts(rows: list[dict], model_ids: list[str]) -> dict:
@@ -113,14 +128,17 @@ def fit_robust_artifacts(rows: list[dict], model_ids: list[str]) -> dict:
     labels = [r["source"] for r in robust_rows]
     envs = [r.get("nuisance_condition_id", r["condition_id"]) for r in robust_rows]
     nuisance_environments = sorted(set(envs))
+    # 按模型平衡样本权重：多推理档模型（如 low/xhigh/max）与单档模型对全局统计量与去干扰子空间贡献相等。
+    counts_by_model = Counter(labels)
+    weights = [1.0 / counts_by_model[label] for label in labels]
 
-    standardized, feature_mean, feature_scale = _standardized([r["_hellinger"] for r in robust_rows])
-    basis = _nuisance_basis(_offsets(standardized, envs, nuisance_environments))
+    standardized, feature_mean, feature_scale = _standardized([r["_hellinger"] for r in robust_rows], weights)
+    basis = _nuisance_basis(_offsets(standardized, envs, nuisance_environments, weights))
     standardized = _project_out(standardized, basis)
     centroids = [_unit(_mean_rows([s for s, l in zip(standardized, labels) if l == m])) for m in model_ids]
 
-    ordered_raw, ordered_mean, ordered_scale = _standardized([r["_ordered"] for r in robust_rows])
-    ordered_basis = _nuisance_basis(_offsets(ordered_raw, envs, nuisance_environments))
+    ordered_raw, ordered_mean, ordered_scale = _standardized([r["_ordered"] for r in robust_rows], weights)
+    ordered_basis = _nuisance_basis(_offsets(ordered_raw, envs, nuisance_environments, weights))
     ordered_projected = _project_out(ordered_raw, ordered_basis)
     ordered_centroids = [_unit(_mean_rows([s for s, l in zip(ordered_projected, labels) if l == m])) for m in model_ids]
     environment_centroids = []
@@ -168,11 +186,19 @@ def calibration_records(rows: list[dict], model_ids: list[str], query_count: int
             held_set = set(held_ids)
             bank = {"robust": fit_robust_artifacts([r for r in rows if r["challenge_id"] not in held_set], model_ids)}
             for truth, model_id in enumerate(model_ids):
-                held = [r for r in rows if r["source"] == model_id and r["challenge_id"] in held_set]
-                if len(held) != query_count:
-                    continue
-                scores = [core.robust_score_numbers(r["numbers"], bank) for r in held]
-                records.append(([sum(s[i] for s in scores) / query_count for i in range(len(model_ids))], truth))
+                held_all = [r for r in rows if r["source"] == model_id and r["challenge_id"] in held_set]
+                if len(held_all) == query_count:
+                    groups = [held_all]
+                else:
+                    by_batch: dict[str, list[dict]] = {}
+                    for r in held_all:
+                        by_batch.setdefault(_row_batch_key(r), []).append(r)
+                    groups = [by_batch[k] for k in sorted(by_batch)]
+                for held in groups:
+                    if len(held) != query_count:
+                        continue
+                    scores = [core.robust_score_numbers(r["numbers"], bank) for r in held]
+                    records.append(([sum(s[i] for s in scores) / query_count for i in range(len(model_ids))], truth))
     return records
 
 

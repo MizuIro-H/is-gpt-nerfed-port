@@ -68,6 +68,27 @@ class BuilderParityTests(unittest.TestCase):
             self.assertAlmostEqual(4 * v[0] + v[1], lam * v[0], places=12)
             self.assertAlmostEqual(v[0] + 3 * v[1], lam * v[1], places=12)
 
+    def test_multi_effort_batches_are_balanced_and_calibrated(self):
+        # 模拟同一模型包含多个推理强度批次（共享相同的 challenge_id）：
+        # 建库器应按模型平衡权重，并在交叉验证时按批次分组评估，而不是因 len(held) != query_count 而跳过该模型。
+        base = reference_subset()
+        extra = [
+            {**r, "row_id": r["row_id"] + "__xhigh", "batch_id": "gpt-6-sol:xhigh", "reasoning_effort": "xhigh"}
+            for r in base if r["model_id"] == "gpt-6-sol"
+        ]
+        tagged = [
+            ({**r, "batch_id": "gpt-6-sol:low", "reasoning_effort": "low"} if r["model_id"] == "gpt-6-sol" else r)
+            for r in base
+        ]
+        bank_single = builder.build_bank(builder.prepare_rows(base))
+        bank_multi = builder.build_bank(builder.prepare_rows(tagged + extra))
+        cal3 = bank_multi["calibration"]["3"]
+        self.assertEqual(cal3["samples_per_model"]["gpt-6-sol"], 24)
+        self.assertEqual(cal3["samples_per_model"]["gpt-5.4"], 12)
+        for a, b in zip(bank_single["robust"]["hellinger"]["feature_mean"],
+                        bank_multi["robust"]["hellinger"]["feature_mean"]):
+            self.assertAlmostEqual(a, b, places=12)
+
 
 class EnrollTests(unittest.TestCase):
     def setUp(self):
@@ -182,8 +203,11 @@ class BundledBankTests(unittest.TestCase):
         bank = nerfed.core.load_bank(bank_path)
         ids = nerfed.core.bank_model_ids(bank)
         self.assertEqual(ids, prov["models"])
-        for model_id in ("gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"):
+        for model_id in ("gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
             self.assertIn(model_id, ids)
+        counts = {m["id"]: m["response_count"] for m in bank["models"]}
+        for multi_id in ("gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
+            self.assertEqual(counts[multi_id], 108)
         aliases = nerfed.core.bank_model_aliases(bank)
         self.assertEqual(aliases.get("gpt-6.1-sol"), "gpt-6-astra")
         with open(FIXTURE, encoding="utf-8") as f:

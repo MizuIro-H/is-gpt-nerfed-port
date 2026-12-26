@@ -2,9 +2,9 @@
   "source": "https://github.com/xqy2006/ModelTrace",
   "commit": "55a2e4a55170423b484d701e9a82ab62b268c811",
   "file": "data/unified_bank.json",
-  "sha256": "974157605727c9fa2471bf07cb69d59f0dc15b82bf435d160a14b5088d48bc80",
+  "sha256": "f431c38108bb231ee667585601b412acbab6444a93b6d5eaa2bc7e50fe9a53ec",
   "license": "MIT (see LICENSE-ModelTrace.txt)",
-  "bank_built_at": "2026-12-21T03:18:36.141957+00:00",
+  "bank_built_at": "2026-12-26T03:22:54.636521+00:00",
   "models": [
     "gpt-5.4",
     "gpt-5.5",
@@ -17,23 +17,14 @@
     "gpt-6.1-terra",
     "gpt-6.2-sol",
     "gpt-6.2-astra",
-    "gpt-6.3-astra",
-    "claude-haiku-4-5-20251001",
-    "claude-sonnet-4-6",
-    "claude-sonnet-5",
-    "claude-opus-4-6",
-    "claude-opus-4-7",
-    "claude-opus-4-8",
-    "claude-opus-5",
-    "claude-opus-5-5"
+    "gpt-6.3-astra"
   ],
   "scorer": "pure-Python port of codex-plugin/modeltrace-guard/scripts/fingerprint-core.mjs (tests/fixtures keeps the original for parity checks)",
   "prompts": "zh/en probe prompts adapted from codex-plugin/modeltrace-guard/scripts/prompts.mjs",
   "enrollment": {
     "commit": "6cd4a8ff0f3f4e49d6d6969dd2fbadfa1569fde2",
     "reference": {
-      "reference/gpt_reference.jsonl.gz": "gzip of combined GPT reference answers (ModelTrace <=gpt-5.6 + Ikaleio/lm-detector post-5.6 GPT with low/xhigh/max batches; uncompressed sha256 c9b8a75cc118fa949091c0296af25aca87bef1b98ebf9a64307948cf73657113)",
-      "reference/claude_reference.jsonl.gz": "gzip of data/claude_reference.jsonl (sha256 13e5a9b266fefb96282e9857a53e3b408146dade66ca6220fa593fdff270d8a8)"
+      "reference/gpt_reference.jsonl.gz": "gzip of combined GPT reference answers (ModelTrace <=gpt-5.6 + Ikaleio/lm-detector post-5.6 GPT low/xhigh/max batches + ModelTrace@9dfc8ae9e6 gpt-6.2/6.3-astra std & web-xhigh/max/ultra; uncompressed sha256 e1768f5b39d6fa8721bb832ad192840d7309889dcb0f84d0c91242a61e17327c)"
     },
     "code": "scripts/modeltrace_build: challenge_suite.py unchanged; builder.py is a pure-Python port of bank_builder.py (tests/modeltrace_numpy keeps the originals for parity checks)",
     "use": "`nerfed enroll <model>` collects the 36-answer reference set for a model this bank lacks and rebuilds the bank in NERFED_HOME"
@@ -82,5 +73,23 @@
       "gpt-6.1-sol": "gpt-6-astra"
     },
     "note": "Post-GPT-5.6 models imported from Ikaleio/lm-detector including gpt-6.3-astra and multi-effort (low/xhigh/max) batches for gpt-6-astra, gpt-6.2-sol, gpt-6.2-astra, and gpt-6.3-astra; model-balanced weighting and per-batch grouped cross-validation are used during bank construction; gpt-6.1-sol is aliased to gpt-6-astra (display_name gpt-6-astra/6.1-sol)."
+  },
+  "modeltrace_supplement": {
+    "source": "https://github.com/xqy2006/ModelTrace",
+    "commit": "9dfc8ae9e6a162b5a7f27e088bf7db7e2ecca6ab",
+    "file": "data/gpt_reference.jsonl",
+    "sha256": "9e588c0a22bd33fa7a7026db179d495e1704d8d16ba06cc9e80f41bce1cac844",
+    "license": "MIT (see LICENSE-ModelTrace.txt)",
+    "models_supplemented": {
+      "gpt-6.2-astra": 75,
+      "gpt-6.3-astra": 90
+    },
+    "note": "Supplemented gpt-6.2-astra (+75: 21 std + 54 web-xhigh/max/ultra) and gpt-6.3-astra (+90: 36 std low/medium/high + 54 web-xhigh/max/ultra) from ModelTrace v6 corpus. Standard 12 environments fit nuisance subspaces while model centroids absorb all valid conditions."
+  },
+  "sequence_gate": {
+    "source": "https://github.com/Ikaleio/lm-detector",
+    "commit": "fec1f13a4a",
+    "license": "MIT",
+    "method": "pure-Python sequence_shape gate (lag1_autocorr <= -0.23 or small_step_share <= 0.05 or nearby_pair_share <= 0.08)"
   }
 }

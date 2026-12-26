@@ -89,6 +89,20 @@ class ParityTests(unittest.TestCase):
                 self.assertAlmostEqual(r["profile_similarity"], sim, places=9)
         shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_sequence_shape_accepts_reference_and_rejects_synthetic(self):
+        import random
+        bank = core.load_bank(BANK)
+        data = rows()
+        for r in data:
+            a = core.analyze_global_outputs([{"text": r["text"], "expected_count": r["requested_count"]}], bank)
+            self.assertTrue(a["sequence"]["model_like"], f"real model output rejected: {r['model_id']}")
+        rng = random.Random(42)
+        uniform_outputs = [{"text": " ".join(str(rng.randint(1, 355)) for _ in range(320)), "expected_count": 320}
+                           for _ in range(3)]
+        sorted_outputs = [{"text": " ".join(str(1 + (i % 355)) for i in range(320)), "expected_count": 320}]
+        self.assertFalse(core.analyze_global_outputs(uniform_outputs, bank)["sequence"]["model_like"])
+        self.assertFalse(core.analyze_global_outputs(sorted_outputs, bank)["sequence"]["model_like"])
+
 
 if __name__ == "__main__":
     unittest.main()

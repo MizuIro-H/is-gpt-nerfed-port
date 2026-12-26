@@ -25,6 +25,12 @@ DIMENSION = VALUE_MAX - VALUE_MIN + 1
 ALPHA = 0.5
 ORDERED_BLOCK_WEIGHT = 0.25
 
+# 序列形态防伪阈值（移植自 Ikaleio/lm-detector MIT）：真实 LLM 生成的“随机整数”序列
+# 具有回避近邻和负自相关特征；满足任意一项即视为符合语言模型输出形态。
+SEQ_AUTOCORRELATION_LIMIT = -0.23
+SEQ_SMALL_STEP_LIMIT = 0.05
+SEQ_NEARBY_PAIR_LIMIT = 0.08
+
 
 def parse_numbers(text) -> list[int]:
     """Longest run of in-range integers; runs are split wherever letters separate two numbers."""
@@ -55,6 +61,56 @@ def count_numbers(numbers) -> list[int]:
 
 def _mean(values) -> float:
     return sum(values) / len(values)
+
+
+def _median(values) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return float(ordered[mid])
+    return 0.5 * (ordered[mid - 1] + ordered[mid])
+
+
+def sequence_shape(sequences) -> dict:
+    """纯 Python 序列形态门控（移植自 Ikaleio/lm-detector _analysis._sequence_shape）。
+
+    用于识别程序生成均匀随机、排序或规则等差序列，避免非 LLM 回答在闭集内被强行归因。
+    """
+    autocorrelations: list[float] = []
+    small_steps: list[float] = []
+    nearby_shares: list[float] = []
+    for seq in sequences:
+        n = len(seq)
+        if n < 4:
+            autocorrelations.append(1.0)
+            small_steps.append(1.0)
+            nearby_shares.append(1.0)
+            continue
+        mean = sum(seq) / n
+        centered = [x - mean for x in seq]
+        variance = sum(c * c for c in centered) / n
+        if variance > 0.0:
+            cov = sum(centered[i] * centered[i + 1] for i in range(n - 1)) / (n - 1)
+            autocorrelations.append(cov / variance)
+        else:
+            autocorrelations.append(1.0)
+        small_steps.append(sum(1 for i in range(n - 1) if abs(seq[i + 1] - seq[i]) <= 20) / (n - 1))
+        close = 0
+        total = 0
+        for lag in (1, 2, 3):
+            total += n - lag
+            close += sum(1 for i in range(n - lag) if abs(seq[i + lag] - seq[i]) <= 20)
+        nearby_shares.append(close / total)
+    ac = _median(autocorrelations)
+    ss = _median(small_steps)
+    nb = _median(nearby_shares)
+    model_like = (ac <= SEQ_AUTOCORRELATION_LIMIT or ss <= SEQ_SMALL_STEP_LIMIT or nb <= SEQ_NEARBY_PAIR_LIMIT)
+    return {
+        "model_like": model_like,
+        "autocorrelation": ac,
+        "small_step_share": ss,
+        "nearby_pair_share": nb,
+    }
 
 
 def _standardize(values) -> list[float]:
@@ -215,6 +271,7 @@ def analyze_global_outputs(outputs, bank) -> dict:
     return {
         "prediction": results[0]["model"], "prediction_name": results[0]["display_name"], "probability": results[0]["probability"],
         "used_outputs": len(valid), "results": results, "diagnostics": diagnostics,
+        "sequence": sequence_shape([v["numbers"] for v in valid]),
         "calibration": {"queries": calibration_key, "beta": beta, "cv_accuracy": bank["calibration"][calibration_key]["cv_accuracy"]},
         "family_prediction": winning, "family_prediction_name": family_names[winning],
         "family_probability": family_probabilities[winning],

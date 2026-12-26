@@ -89,6 +89,39 @@ class BuilderParityTests(unittest.TestCase):
                         bank_multi["robust"]["hellinger"]["feature_mean"]):
             self.assertAlmostEqual(a, b, places=12)
 
+    def test_nonstandard_condition_rows_feed_centroids_without_shifting_nuisance(self):
+        # 非标准补充条件（如 ModelTrace web-xhigh/max/ultra）不应破坏完整环境的去干扰基估计，
+        # 同时应被目标模型的质心吸收。
+        base = reference_subset()
+        extra_web = [
+            {
+                **r,
+                "row_id": r["row_id"] + "__web",
+                "condition_id": "web-max-01",
+                "nuisance_condition_id": "web-max-01",
+                "challenge_id": f"web-max-01-{idx}",
+                "batch_id": "mt:gpt-6-sol:web-max",
+                "reasoning_effort": "max",
+            }
+            for idx, r in enumerate([x for x in base if x["model_id"] == "gpt-6-sol"][:6], start=1)
+        ]
+        bank_base = builder.build_bank(builder.prepare_rows(base))
+        bank_ext = builder.build_bank(builder.prepare_rows(base + extra_web))
+        self.assertEqual(bank_ext["robust"]["complete_environments"], bank_base["robust"]["complete_environments"])
+        self.assertEqual(bank_ext["robust"]["training_rows"], bank_base["robust"]["training_rows"])
+        self.assertEqual(bank_ext["robust"]["centroid_rows"], len(base) + len(extra_web))
+        self.assertEqual(bank_ext["robust"]["hellinger"]["feature_mean"],
+                         bank_base["robust"]["hellinger"]["feature_mean"])
+        self.assertEqual(bank_ext["robust"]["hellinger"]["nuisance_basis"],
+                         bank_base["robust"]["hellinger"]["nuisance_basis"])
+        # 其他未补充模型的质心保持不变，被补充模型质心反映新增样本
+        idx_other = bank_ext["robust"]["model_order"].index("gpt-5.4")
+        idx_sol = bank_ext["robust"]["model_order"].index("gpt-6-sol")
+        self.assertEqual(bank_ext["robust"]["hellinger"]["centroids"][idx_other],
+                         bank_base["robust"]["hellinger"]["centroids"][idx_other])
+        self.assertNotEqual(bank_ext["robust"]["hellinger"]["centroids"][idx_sol],
+                            bank_base["robust"]["hellinger"]["centroids"][idx_sol])
+
 
 class EnrollTests(unittest.TestCase):
     def setUp(self):
@@ -203,11 +236,20 @@ class BundledBankTests(unittest.TestCase):
         bank = nerfed.core.load_bank(bank_path)
         ids = nerfed.core.bank_model_ids(bank)
         self.assertEqual(ids, prov["models"])
+        self.assertTrue(all((m.get("family") or "") == "gpt" for m in bank["models"]), "bundled bank should be GPT-only")
+        self.assertFalse(any("claude" in mid.lower() for mid in ids))
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "plugin", "assets", "modeltrace", "reference", "claude_reference.jsonl.gz")))
         for model_id in ("gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
             self.assertIn(model_id, ids)
         counts = {m["id"]: m["response_count"] for m in bank["models"]}
-        for multi_id in ("gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"):
-            self.assertEqual(counts[multi_id], 108)
+        expected_counts = {
+            "gpt-6-astra": 108,
+            "gpt-6.2-sol": 108,
+            "gpt-6.2-astra": 183,
+            "gpt-6.3-astra": 198,
+        }
+        for multi_id, expected_count in expected_counts.items():
+            self.assertEqual(counts[multi_id], expected_count)
         aliases = nerfed.core.bank_model_aliases(bank)
         self.assertEqual(aliases.get("gpt-6.1-sol"), "gpt-6-astra")
         with open(FIXTURE, encoding="utf-8") as f:

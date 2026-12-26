@@ -99,10 +99,14 @@ def _project_out(rows: list[list[float]], basis: list[list[float]]) -> list[list
     return out
 
 
+def _apply_standardize(features: list[list[float]], mean: list[float], scale: list[float]) -> list[list[float]]:
+    return [[(x - m) / s for x, m, s in zip(f, mean, scale)] for f in features]
+
+
 def _standardized(features: list[list[float]], weights: list[float]) -> tuple[list[list[float]], list[float], list[float]]:
     mean = _weighted_mean_rows(features, weights)
     scale = [s if s >= 1e-12 else 1.0 for s in _weighted_std_rows(features, weights, mean)]
-    return [[(x - m) / s for x, m, s in zip(f, mean, scale)] for f in features], mean, scale
+    return _apply_standardize(features, mean, scale), mean, scale
 
 
 def _offsets(standardized: list[list[float]], envs: list[str], nuisance_environments: list[str],
@@ -134,13 +138,22 @@ def fit_robust_artifacts(rows: list[dict], model_ids: list[str]) -> dict:
 
     standardized, feature_mean, feature_scale = _standardized([r["_hellinger"] for r in robust_rows], weights)
     basis = _nuisance_basis(_offsets(standardized, envs, nuisance_environments, weights))
-    standardized = _project_out(standardized, basis)
-    centroids = [_unit(_mean_rows([s for s, l in zip(standardized, labels) if l == m])) for m in model_ids]
+    # 完整标准环境拟合标准化参数与去干扰子空间；质心吸收该模型全部有效样本（含 web-* 等补充条件）。
+    has_extra_rows = len(rows) > len(robust_rows)
+    centroid_labels = [r["source"] for r in rows] if has_extra_rows else labels
+    hellinger_for_centroids = (
+        _project_out(_apply_standardize([r["_hellinger"] for r in rows], feature_mean, feature_scale), basis)
+        if has_extra_rows else _project_out(standardized, basis)
+    )
+    centroids = [_unit(_mean_rows([s for s, l in zip(hellinger_for_centroids, centroid_labels) if l == m])) for m in model_ids]
 
     ordered_raw, ordered_mean, ordered_scale = _standardized([r["_ordered"] for r in robust_rows], weights)
     ordered_basis = _nuisance_basis(_offsets(ordered_raw, envs, nuisance_environments, weights))
-    ordered_projected = _project_out(ordered_raw, ordered_basis)
-    ordered_centroids = [_unit(_mean_rows([s for s, l in zip(ordered_projected, labels) if l == m])) for m in model_ids]
+    ordered_for_centroids = (
+        _project_out(_apply_standardize([r["_ordered"] for r in rows], ordered_mean, ordered_scale), ordered_basis)
+        if has_extra_rows else _project_out(ordered_raw, ordered_basis)
+    )
+    ordered_centroids = [_unit(_mean_rows([s for s, l in zip(ordered_for_centroids, centroid_labels) if l == m])) for m in model_ids]
     environment_centroids = []
     for env in complete or [None]:
         environment_centroids.append([
@@ -152,6 +165,7 @@ def fit_robust_artifacts(rows: list[dict], model_ids: list[str]) -> dict:
         "model_order": model_ids,
         "robust_ready": bool(complete),
         "training_rows": len(robust_rows),
+        **({"centroid_rows": len(rows)} if has_extra_rows else {}),
         "complete_environments": complete,
         "hellinger": {
             "feature_mean": feature_mean,

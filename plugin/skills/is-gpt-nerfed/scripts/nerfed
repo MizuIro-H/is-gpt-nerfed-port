@@ -653,10 +653,12 @@ def enrolled_rows(model: str | None = None) -> list[dict]:
 def reference_rows() -> list[dict]:
     import gzip
     rows = []
-    for family, display in (("gpt", "GPT"), ("claude", "Claude")):
+    for family, display, required in (("gpt", "GPT", True), ("claude", "Claude", False)):
         path = os.path.join(REFERENCE_DIR, f"{family}_reference.jsonl.gz")
         if not os.path.exists(path):
-            raise SystemExit(f"ModelTrace reference answers missing: {path}")
+            if required:
+                raise SystemExit(f"ModelTrace reference answers missing: {path}")
+            continue
         with gzip.open(path, "rt", encoding="utf-8") as f:
             rows.extend({**json.loads(line), "family_id": family, "family_name": display} for line in f if line.strip())
     return rows
@@ -1500,6 +1502,10 @@ def assess(expected: str | None, analysis: dict | None, hard_evidence: list[dict
     if not analysis:
         out["verdict"] = "INVALID"
         return out
+    seq = analysis.get("sequence")
+    if isinstance(seq, dict) and seq.get("model_like") is False:
+        out.update(verdict="INVALID", reason="sequence_not_model_like")
+        return out
     results = analysis.get("results") or []
     if not results:  # an analysis with no candidates is no verdict
         out["verdict"] = "INVALID"
@@ -1578,6 +1584,10 @@ def finalize_probe(rec: dict, outputs: list[dict], expected: str | None, errors:
     hard, soft = parent_hard_evidence(rec.get("thread_id"), (rec.get("thread") or {}).get("path"))
     a = assess(expected, analysis, hard, cfg)
     verdict, direction = a["verdict"], a["direction"]
+    if a.get("reason") == "sequence_not_model_like":
+        seq_msg = "non-model-like number sequence (looks programmatic, sorted, or uniform random)"
+        if seq_msg not in errors:
+            errors = errors + [seq_msg]
     top = analysis["prediction"] if analysis else None
     top_display = (analysis.get("prediction_name") or top) if analysis else None
     # 通过别名匹配（如 gpt-6.1-sol -> gpt-6-astra/6.1-sol）时使用无空格的展示名，便于阅读且兼容本地化正则。
@@ -1604,7 +1614,7 @@ def finalize_probe(rec: dict, outputs: list[dict], expected: str | None, errors:
     else:
         quote = pet_line("INVALID", seed=rec["id"], **fmt)
 
-    rec.update({"status": "done" if analysis else "failed", "finished": iso(), "expected": expected, "prediction": top,
+    rec.update({"status": "done" if (analysis and verdict != "INVALID") else "failed", "finished": iso(), "expected": expected, "prediction": top,
                 "probability": round(p, 4) if analysis else None, "p_expected": round(p_exp, 4) if analysis else None,
                 "margin": round(a["margin"], 3) if a.get("margin") is not None else None, "confidence": a.get("confidence"),
                 "used_outputs": n, "verdict": verdict, "direction": direction, "rounds": int(rec.get("rounds") or 1),
@@ -1615,6 +1625,8 @@ def finalize_probe(rec: dict, outputs: list[dict], expected: str | None, errors:
         rec["family_probabilities"] = [{**f, "probability": round(f["probability"], 4)} for f in analysis["family_probabilities"]]
         rec["diagnostics"] = analysis["diagnostics"]
         rec["calibration"] = analysis["calibration"]
+        if isinstance(analysis.get("sequence"), dict):
+            rec["sequence"] = {k: (round(v, 4) if isinstance(v, float) else v) for k, v in analysis["sequence"].items()}
     write_json(probe_path(rec["id"]), rec)
     rec.setdefault("account", current_account())
     index_row = {k: rec.get(k) for k in ("id", "finished", "thread_id", "mode", "expected", "prediction", "probability", "p_expected",

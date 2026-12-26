@@ -252,6 +252,17 @@ class LogicTests(unittest.TestCase):
         self.assertEqual((a["verdict"], a["confidence"]), ("MATCH", "low"))
         self.assertFalse(dgc.needs_confirmation("gpt-6-astra", [], {"confirm_uncertain": True}))
 
+    def test_sequence_shape_gate_rejects_non_model_output(self):
+        fake = {
+            **self.analysis(("gpt-5.5", 0.99, 2.0), ("gpt-6-astra", 0.01, -0.5)),
+            "sequence": {"model_like": False, "autocorrelation": 0.01, "small_step_share": 0.11, "nearby_pair_share": 0.11},
+        }
+        a = dgc.assess("gpt-6-astra", fake, [])
+        self.assertEqual((a["verdict"], a.get("reason")), ("INVALID", "sequence_not_model_like"))
+        # 被动硬证据依然优先于序列防伪拦截，不得掩盖 DOWNGRADED!
+        hard = [{"severity": "hard", "detail": "model switched"}]
+        self.assertEqual(dgc.assess("gpt-6-astra", fake, hard)["verdict"], "DOWNGRADED!")
+
     def test_probe_due(self):
         st = dgc.new_session("s")
         st["kind"], st["turns"] = "main", 7
